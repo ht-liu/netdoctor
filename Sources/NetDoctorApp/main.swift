@@ -902,6 +902,8 @@ final class AppModel: ObservableObject {
             }
             appendLog(run.state == .completed ? "修复与复检完成" : "修复未完全成功，请查看失败项", kind: .status(run.state == .completed ? .ok : .error))
             isRepairing = false
+            // 修复后自动重新诊断：已解决的问题会从修复区消失，未解决的问题继续保留。
+            runDiagnosis(clearLog: false)
         }
     }
 
@@ -926,6 +928,7 @@ final class AppModel: ObservableObject {
                 appendLog("[回滚 \(step.succeeded ? "成功" : "失败")] \(step.title)：\(step.output)", kind: .status(step.succeeded ? .ok : .error))
             }
             isRepairing = false
+            runDiagnosis(clearLog: false)
         }
     }
 
@@ -1640,6 +1643,9 @@ struct DiagnosisView: View {
                 }
                 if let snapshot = model.liveSnapshot {
                     NetworkOverviewCard(snapshot: snapshot, startedAt: model.report?.startedAt ?? Date(), finishedAt: model.report?.finishedAt)
+                    if shouldShowRepairSection {
+                        repairSection
+                    }
                     ForEach(model.liveResults) { result in
                         ResultCard(result: result)
                     }
@@ -1652,6 +1658,9 @@ struct DiagnosisView: View {
                     }
                 } else if let report = model.report {
                     NetworkOverviewCard(snapshot: report.snapshot, startedAt: report.startedAt, finishedAt: report.finishedAt)
+                    if shouldShowRepairSection {
+                        repairSection
+                    }
                     ForEach(report.results) { result in
                         ResultCard(result: result)
                     }
@@ -1666,6 +1675,47 @@ struct DiagnosisView: View {
                 }
             }
             .frame(maxWidth: 900, alignment: .leading)
+        }
+    }
+
+    private var shouldShowRepairSection: Bool {
+        !model.isDiagnosing
+            && !model.isMonitoringCheckRunning
+            && !model.isViewingHistoryReport
+            && model.report != nil
+    }
+
+    @ViewBuilder
+    private var repairSection: some View {
+        if let plan = model.plan {
+            RepairPlanPanel(
+                model: model,
+                title: "发现 \(plan.actions.count) 个可修复问题",
+                subtitle: "已默认勾选 \(plan.actions.filter(\.isSelectedByDefault).count) 个安全修复项；执行后会自动复检。",
+                actionTitle: "一键修复",
+                repairAction: model.repair,
+                showRunDetails: true
+            )
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .foregroundStyle(.green)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("未发现可自动修复的本机配置问题").font(.callout.weight(.medium))
+                        Text("请查看下方诊断结果；环境限制或需要人工处理的提示不会被自动修复。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                if let run = model.lastRun {
+                    RepairRunSummary(model: model, run: run)
+                }
+            }
+            .padding(14)
+            .background(.green.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(.green.opacity(0.25)))
         }
     }
 }
@@ -2625,50 +2675,26 @@ struct RepairView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if let plan = model.plan {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("修复计划").font(.title3.weight(.semibold))
-                            Text("先保存快照，再按风险级别执行；高风险项会再次确认。")
-                                .font(.subheadline).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button(action: model.repair) {
-                            Label("执行所选修复", systemImage: "wrench.and.screwdriver")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(model.selectedActionIDs.isEmpty || model.isRepairing || model.isViewingHistoryReport)
+                if model.plan != nil {
+                    RepairPlanPanel(
+                        model: model,
+                        title: "修复计划",
+                        subtitle: "先保存快照，再按风险级别执行；高风险项会再次确认。",
+                        actionTitle: "执行所选修复",
+                        repairAction: model.repair,
+                        showRunDetails: true
+                    )
+                } else if let run = model.lastRun {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("当前没有可修复项").font(.title3.weight(.semibold))
+                        Text("最近一次修复已完成或复检通过。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        RepairRunSummary(model: model, run: run)
                     }
-                    ForEach(plan.actions) { action in
-                        ActionRow(action: action, selected: model.selectedActionIDs.contains(action.id)) {
-                            model.toggleAction(action.id)
-                        }
-                    }
-                    if let run = model.lastRun {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Text("最近一次运行：\(run.state.rawValue)").foregroundStyle(.secondary)
-                                Spacer()
-                                if run.steps.contains(where: \.succeeded) {
-                                    Button("回滚本次修复", action: model.rollback).buttonStyle(.bordered)
-                                }
-                            }
-                            ForEach(Array(run.steps.enumerated()), id: \.offset) { _, step in
-                                HStack(alignment: .top, spacing: 8) {
-                                    Image(systemName: step.succeeded ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                        .foregroundStyle(step.succeeded ? Color.green : Color.red)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(step.title).font(.callout.weight(.medium))
-                                        Text(step.output.isEmpty ? (step.skippedReason ?? "无输出") : step.output)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(6)
-                                            .textSelection(.enabled)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    .padding(18)
+                    .background(.background, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator.opacity(0.4)))
                 } else {
                     EmptyStateView(
                         title: "暂无可修复项",
@@ -2680,6 +2706,87 @@ struct RepairView: View {
                 }
             }
             .frame(maxWidth: 900, alignment: .leading)
+        }
+    }
+}
+
+struct RepairPlanPanel: View {
+    @ObservedObject var model: AppModel
+    let title: String
+    let subtitle: String
+    let actionTitle: String
+    let repairAction: () -> Void
+    let showRunDetails: Bool
+
+    var body: some View {
+        if let plan = model.plan {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "wrench.and.screwdriver.fill")
+                        .font(.title3)
+                        .foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(title).font(.headline)
+                        Text(subtitle)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(action: repairAction) {
+                        Label(model.isRepairing ? "修复中…" : actionTitle, systemImage: "bolt.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(model.selectedActionIDs.isEmpty || model.isRepairing || model.isViewingHistoryReport)
+                }
+                ForEach(plan.actions) { action in
+                    ActionRow(action: action, selected: model.selectedActionIDs.contains(action.id)) {
+                        model.toggleAction(action.id)
+                    }
+                }
+                if showRunDetails, let run = model.lastRun {
+                    RepairRunSummary(model: model, run: run)
+                }
+            }
+            .padding(18)
+            .background(Color.orange.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.35)))
+        }
+    }
+}
+
+struct RepairRunSummary: View {
+    @ObservedObject var model: AppModel
+    let run: RepairRun
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("最近一次运行：\(run.state.rawValue)").foregroundStyle(.secondary)
+                Spacer()
+                if run.steps.contains(where: \.succeeded) {
+                    Button("回滚本次修复", action: model.rollback).buttonStyle(.bordered)
+                }
+            }
+            ForEach(Array(run.steps.enumerated()), id: \.offset) { _, step in
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: step.succeeded ? "checkmark.circle.fill" : "xmark.circle.fill")
+                        .foregroundStyle(step.succeeded ? Color.green : Color.red)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(step.title).font(.callout.weight(.medium))
+                        Text(step.output.isEmpty ? (step.skippedReason ?? "无输出") : step.output)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(6)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+            if !run.verification.isEmpty {
+                Text("复检：" + run.verification.map { "\($0.title) \($0.status.rawValue)" }.joined(separator: "、"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }

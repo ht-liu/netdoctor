@@ -320,6 +320,7 @@ public enum HistoryTrendCSVExporter {
 }
 
 public enum HistoryRetentionPolicy: String, Codable, CaseIterable, Identifiable, Sendable {
+    case last10
     case last30
     case last100
     case last365Days
@@ -329,6 +330,7 @@ public enum HistoryRetentionPolicy: String, Codable, CaseIterable, Identifiable,
 
     public var label: String {
         switch self {
+        case .last10: "最近 10 条"
         case .last30: "最近 30 条"
         case .last100: "最近 100 条"
         case .last365Days: "最近 365 天"
@@ -339,6 +341,8 @@ public enum HistoryRetentionPolicy: String, Codable, CaseIterable, Identifiable,
     public func keptEntries(_ entries: [DiagnosticHistoryEntry], now: Date) -> [DiagnosticHistoryEntry] {
         let sorted = entries.sorted { $0.finishedAt > $1.finishedAt }
         switch self {
+        case .last10:
+            return Array(sorted.prefix(10))
         case .last30:
             return Array(sorted.prefix(30))
         case .last100:
@@ -355,7 +359,7 @@ public enum HistoryRetentionPolicy: String, Codable, CaseIterable, Identifiable,
 public struct DiagnosticHistorySettings: Codable, Equatable, Sendable {
     public var retention: HistoryRetentionPolicy
 
-    public init(retention: HistoryRetentionPolicy = .last30) {
+    public init(retention: HistoryRetentionPolicy = .last10) {
         self.retention = retention
     }
 }

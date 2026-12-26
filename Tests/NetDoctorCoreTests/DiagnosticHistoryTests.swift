@@ -122,35 +122,36 @@ final class DiagnosticHistoryTests: XCTestCase {
                 warnings: 0
             )
         }
+        XCTAssertEqual(HistoryRetentionPolicy.last10.keptEntries(entries, now: now).count, 10)
         XCTAssertEqual(HistoryRetentionPolicy.last30.keptEntries(entries, now: now).count, 30)
         XCTAssertEqual(HistoryRetentionPolicy.last100.keptEntries(entries, now: now).count, 100)
         XCTAssertEqual(HistoryRetentionPolicy.last365Days.keptEntries(entries, now: now).count, 53)
         XCTAssertEqual(HistoryRetentionPolicy.unlimited.keptEntries(entries, now: now).count, 120)
     }
 
-    func testDefaultRetentionIsLast30() {
-        XCTAssertEqual(DiagnosticHistorySettings().retention, .last30)
+    func testDefaultRetentionIsLast10() {
+        XCTAssertEqual(DiagnosticHistorySettings().retention, .last10)
     }
 
     func testSaveAutomaticallyPrunesBeyondRetentionLimit() throws {
         let store = DiagnosticHistoryStore(root: root)
         let now = Date()
         var saved: [DiagnosticHistoryEntry] = []
-        for index in 0..<35 {
+        for index in 0..<15 {
             let report = makeReport(
                 service: "Wi-Fi",
                 dns: ["1.1.1.1"],
                 finishedAt: now.addingTimeInterval(Double(index))
             )
-            saved.append(try store.save(report, retention: .last30, useTrash: false))
+            saved.append(try store.save(report, retention: .last10, useTrash: false))
         }
         let entries = try store.entries()
-        XCTAssertEqual(entries.count, 30)
+        XCTAssertEqual(entries.count, 10)
         XCTAssertEqual(entries.first?.id, saved.last?.id)
         for entry in saved.prefix(5) {
             XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(entry.reportFile).path))
         }
-        for entry in saved.suffix(30) {
+        for entry in saved.suffix(10) {
             XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(entry.reportFile).path))
         }
     }

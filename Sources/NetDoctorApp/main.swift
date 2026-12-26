@@ -281,7 +281,7 @@ final class AppModel: ObservableObject {
     @Published var historyTrendRange = HistoryTrendRange.day
     @Published var historyChanges: [HistoryChangeSummary] = []
     @Published var historyExportMessage: String?
-    @Published var historyRetention = HistoryRetentionPolicy.last30
+    @Published var historyRetention = HistoryRetentionPolicy.last10
     @Published var historyCleanupPreview: HistoryCleanupPreview?
     @Published var historyCleanupMessage: String?
     @Published var selectedHistoryID: UUID?

@@ -289,6 +289,27 @@ public enum NetworkParsing {
         )
     }
 
+    /// 从 `netstat -rn -f inet` 输出中找出 IPv4 默认路由经过的物理接口。
+    /// VPN 开启时 `route -n get default` 可能只返回 utun，而路由表里仍保留
+    /// 物理网卡的默认路由，用它来恢复正确的活动接口。
+    public static func ipv4DefaultRouteInterfaces(_ output: String) -> [String] {
+        var result: [String] = []
+        var family = "inet"
+        for rawLine in output.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("Internet6:") { family = "inet6"; continue }
+            if line.hasPrefix("Internet:") { family = "inet"; continue }
+            guard family == "inet" else { continue }
+            let columns = line.split(whereSeparator: \.isWhitespace)
+            guard columns.count >= 4, columns[0] == "default" else { continue }
+            let interface = String(columns[3])
+            guard !NetworkInterfaceInfo.isTunnelDevice(interface),
+                  !result.contains(interface) else { continue }
+            result.append(interface)
+        }
+        return result
+    }
+
     public static func pingLoss(_ output: String) -> Double? {
         guard let range = output.range(of: #"([0-9]+(?:\.[0-9]+)?)% packet loss"#, options: .regularExpression) else {
             return nil

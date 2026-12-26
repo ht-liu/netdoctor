@@ -29,6 +29,39 @@ public final class SystemNetworkCollector: NetworkCollecting, @unchecked Sendabl
         self.runner = runner
     }
 
+    /// 选出用户实际使用的物理网络接口。默认路由落在 VPN 隧道时，
+    /// 继续从 IPv4 路由表寻找物理网卡的默认路由，而不是把 utun 当成活动网卡。
+    static func selectActiveInterface(
+        routeInterface: String?,
+        netstatIPv4Routes: String,
+        interfaces: [NetworkInterfaceInfo]
+    ) -> NetworkInterfaceInfo? {
+        if let routeInterface,
+           !NetworkInterfaceInfo.isTunnelDevice(routeInterface),
+           let direct = interfaces.first(where: { $0.device == routeInterface }) {
+            return direct
+        }
+        for device in NetworkParsing.ipv4DefaultRouteInterfaces(netstatIPv4Routes) {
+            if let candidate = interfaces.first(where: { $0.device == device && $0.ipv4 != nil }) {
+                return candidate
+            }
+        }
+        if let wifi = interfaces.first(where: { $0.ipv4 != nil && $0.kind == "wifi" }) {
+            return wifi
+        }
+        if let any = interfaces.first(where: {
+            $0.ipv4 != nil && !NetworkInterfaceInfo.isTunnelDevice($0.device)
+        }) {
+            return any
+        }
+        if let wifi = interfaces.first(where: {
+            $0.kind == "wifi" && !NetworkInterfaceInfo.isTunnelDevice($0.device)
+        }) {
+            return wifi
+        }
+        return interfaces.first(where: { !NetworkInterfaceInfo.isTunnelDevice($0.device) }) ?? interfaces.first
+    }
+
     public func captureSnapshot(includeHosts: Bool = false) async -> NetworkSnapshot {
         let serviceOrderOutput = await command(networksetup, ["-listnetworkserviceorder"])
         let hardwareOutput = await command(networksetup, ["-listallhardwareports"])
@@ -36,6 +69,9 @@ public final class SystemNetworkCollector: NetworkCollecting, @unchecked Sendabl
         let routeInfo = NetworkParsing.defaultRoute(routeOutput.stdout)
         let ports = NetworkParsing.hardwarePorts(hardwareOutput.stdout)
         let services = NetworkParsing.serviceOrder(serviceOrderOutput.stdout)
+        let ipv4Routes = await command("/usr/sbin/netstat", ["-rn", "-f", "inet"]).stdout
+        let ipv6Routes = await command("/usr/sbin/netstat", ["-rn", "-f", "inet6"]).stdout
+        let tunnelRoutes = NetworkParsing.tunnelRoutes(ipv4Routes + "\n" + ipv6Routes)
 
         var interfaces: [NetworkInterfaceInfo] = []
         for item in services {
@@ -62,14 +98,26 @@ public final class SystemNetworkCollector: NetworkCollecting, @unchecked Sendabl
             )
         }
 
-        let activeDevice = routeInfo.interface
-        let activeService = services.first(where: { $0.device == activeDevice })?.service
-            ?? interfaces.first(where: { $0.device == activeDevice })?.service
-            ?? interfaces.first(where: { $0.ipv4 != nil && $0.kind == "wifi" })?.service
-            ?? interfaces.first(where: { $0.ipv4 != nil })?.service
-        let underlyingDevice = activeDevice?.hasPrefix("utun") == true
-            ? interfaces.first(where: { $0.service == activeService })?.device
-            : activeDevice
+        let active = Self.selectActiveInterface(
+            routeInterface: routeInfo.interface,
+            netstatIPv4Routes: ipv4Routes,
+            interfaces: interfaces
+        )
+        let activeDevice = active?.device
+        let activeService = active?.service
+        interfaces = interfaces.map { item in
+            var updated = item
+            updated.isDefaultRoute = item.device == activeDevice
+            return updated
+        }
+        let underlyingDevice = activeDevice
+        let defaultRoute: String?
+        if let routeInterface = routeInfo.interface, NetworkInterfaceInfo.isTunnelDevice(routeInterface) {
+            // VPN 的默认路由通常没有网关，展示并探测承载 VPN 的物理网络网关。
+            defaultRoute = active?.router ?? routeInfo.gateway
+        } else {
+            defaultRoute = routeInfo.gateway ?? active?.router
+        }
         var dnsServers: [String] = []
         if let activeService {
             dnsServers = NetworkParsing.dnsServers(await command(networksetup, ["-getdnsservers", activeService]).stdout)
@@ -108,11 +156,8 @@ public final class SystemNetworkCollector: NetworkCollecting, @unchecked Sendabl
         }
 
         let vpnServices = NetworkParsing.vpnServices(await command(scutil, ["--nc", "list"]).stdout)
-        let ipv4Routes = await command("/usr/sbin/netstat", ["-rn", "-f", "inet"]).stdout
-        let ipv6Routes = await command("/usr/sbin/netstat", ["-rn", "-f", "inet6"]).stdout
-        let tunnelRoutes = NetworkParsing.tunnelRoutes(ipv4Routes + "\n" + ipv6Routes)
         let wifiPower: Bool?
-        if let underlyingDevice {
+        if let underlyingDevice, active?.kind == "wifi" {
             wifiPower = await command(networksetup, ["-getairportpower", underlyingDevice])
                 .stdout
                 .lowercased()
@@ -131,7 +176,7 @@ public final class SystemNetworkCollector: NetworkCollecting, @unchecked Sendabl
             interfaces: interfaces,
             activeDevice: activeDevice,
             activeService: activeService,
-            defaultRoute: routeInfo.gateway,
+            defaultRoute: defaultRoute,
             dns: dns,
             proxies: proxies,
             proxyBypassDomains: bypass,
@@ -150,9 +195,34 @@ public final class SystemNetworkCollector: NetworkCollecting, @unchecked Sendabl
         let routeOutput = await command(route, ["-n", "get", "default"])
         let routeInfo = NetworkParsing.defaultRoute(routeOutput.stdout)
         let services = NetworkParsing.serviceOrder(serviceOrderOutput.stdout)
-        guard let activeService = services.first(where: { $0.device == routeInfo.interface })?.service else {
-            return nil
+        let activeService: String?
+        if let routeInterface = routeInfo.interface,
+           !NetworkInterfaceInfo.isTunnelDevice(routeInterface),
+           let direct = services.first(where: { $0.device == routeInterface })?.service {
+            activeService = direct
+        } else {
+            let ipv4Routes = await command("/usr/sbin/netstat", ["-rn", "-f", "inet"]).stdout
+            var interfaces: [NetworkInterfaceInfo] = []
+            for item in services {
+                guard let device = item.device else { continue }
+                let info = await command(networksetup, ["-getinfo", item.service])
+                let parsed = NetworkParsing.getInfo(info.stdout)
+                interfaces.append(
+                    NetworkInterfaceInfo(
+                        device: device,
+                        service: item.service,
+                        kind: "wired",
+                        ipv4: parsed.ip
+                    )
+                )
+            }
+            activeService = Self.selectActiveInterface(
+                routeInterface: routeInfo.interface,
+                netstatIPv4Routes: ipv4Routes,
+                interfaces: interfaces
+            )?.service
         }
+        guard let activeService else { return nil }
         let configured = NetworkParsing.dnsServers(
             await command(networksetup, ["-getdnsservers", activeService]).stdout
         )

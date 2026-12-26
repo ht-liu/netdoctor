@@ -907,6 +907,10 @@ final class AppModel: ObservableObject {
 
     func rollback() {
         guard let run = lastRun, !isRepairing else { return }
+        guard run.steps.contains(where: \.succeeded) else {
+            errorMessage = "本次修复没有成功的步骤，无需回滚。"
+            return
+        }
         let alert = NSAlert()
         alert.messageText = "回滚本次修复？"
         alert.informativeText = "将使用 \(run.plan.createdAt.formatted(date: .abbreviated, time: .shortened)) 保存的配置快照恢复可逆项。执行前会再次保存当前配置。"
@@ -2440,13 +2444,13 @@ struct NetworkOverviewCard: View {
     let finishedAt: Date?
 
     var body: some View {
-        let interface = snapshot.interfaces.first(where: { $0.device == snapshot.activeDevice })
+        let interface = snapshot.primaryInterface
         let networkName = snapshot.wifiSSID ?? "Wi-Fi 名称不可用"
 
         HStack(alignment: .top, spacing: 24) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 14) {
-                    Image(systemName: snapshot.activeDevice?.hasPrefix("en") == true ? "wifi" : "network")
+                    Image(systemName: interface?.device.hasPrefix("en") == true ? "wifi" : "network")
                         .font(.system(size: 44, weight: .medium))
                         .foregroundStyle(.blue)
                         .frame(width: 58, height: 58)
@@ -2459,7 +2463,7 @@ struct NetworkOverviewCard: View {
                             .lineLimit(2)
                             .minimumScaleFactor(0.7)
                             .textSelection(.enabled)
-                        if snapshot.wifiSSID == nil && snapshot.interfaces.first(where: { $0.device == snapshot.activeDevice })?.kind == "wifi" {
+                        if snapshot.wifiSSID == nil && interface?.kind == "wifi" {
                             HStack(spacing: 8) {
                                 Text("需要定位权限才能读取 Wi-Fi 名称")
                                     .font(.caption)
@@ -2468,7 +2472,7 @@ struct NetworkOverviewCard: View {
                                     .font(.caption)
                             }
                         }
-                        Text([snapshot.activeDevice, snapshot.activeService].compactMap { $0 }.joined(separator: "  ·  "))
+                        Text([interface?.device, snapshot.activeService].compactMap { $0 }.joined(separator: "  ·  "))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -2641,10 +2645,28 @@ struct RepairView: View {
                         }
                     }
                     if let run = model.lastRun {
-                        HStack {
-                            Text("最近一次运行：\(run.state.rawValue)").foregroundStyle(.secondary)
-                            Spacer()
-                            Button("回滚本次修复", action: model.rollback).buttonStyle(.bordered)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("最近一次运行：\(run.state.rawValue)").foregroundStyle(.secondary)
+                                Spacer()
+                                if run.steps.contains(where: \.succeeded) {
+                                    Button("回滚本次修复", action: model.rollback).buttonStyle(.bordered)
+                                }
+                            }
+                            ForEach(Array(run.steps.enumerated()), id: \.offset) { _, step in
+                                HStack(alignment: .top, spacing: 8) {
+                                    Image(systemName: step.succeeded ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                        .foregroundStyle(step.succeeded ? Color.green : Color.red)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(step.title).font(.callout.weight(.medium))
+                                        Text(step.output.isEmpty ? (step.skippedReason ?? "无输出") : step.output)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(6)
+                                            .textSelection(.enabled)
+                                    }
+                                }
+                            }
                         }
                     }
                 } else {

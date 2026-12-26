@@ -607,8 +607,8 @@ public final class DiagnosticHistoryStore: @unchecked Sendable {
         )
         appendDifference("默认网关", older.snapshot.defaultRoute ?? "-", newer.snapshot.defaultRoute ?? "-", to: &result)
         appendDifference("系统代理", Self.proxySummary(older.snapshot), Self.proxySummary(newer.snapshot), to: &result)
-        let oldIP = older.snapshot.interfaces.first(where: { $0.device == older.snapshot.activeDevice })?.ipv4 ?? "-"
-        let newIP = newer.snapshot.interfaces.first(where: { $0.device == newer.snapshot.activeDevice })?.ipv4 ?? "-"
+        let oldIP = older.snapshot.primaryInterface?.ipv4 ?? "-"
+        let newIP = newer.snapshot.primaryInterface?.ipv4 ?? "-"
         appendDifference("IP 地址", oldIP, newIP, to: &result)
         appendDifference("检查结果", Self.resultSummary(older), Self.resultSummary(newer), to: &result)
         return result

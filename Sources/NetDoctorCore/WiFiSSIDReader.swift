@@ -91,9 +91,17 @@ public enum WiFiSSIDReader {
               trimmed.count <= 64,
               trimmed != "Wi-Fi",
               trimmed != "Current Network Information",
+              trimmed != "<redacted>",
               !trimmed.contains("http://"),
               !trimmed.contains("https://"),
               !trimmed.contains("/") else { return false }
+        // system_profiler 的接口节点也使用 _name，值为 en0、awdl0 等接口名，不能当作 SSID。
+        if trimmed.range(
+            of: #"^(?:en|awdl|llw|utun|bridge|ap|p2p|lo)\d+$"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil {
+            return false
+        }
         return true
     }
 

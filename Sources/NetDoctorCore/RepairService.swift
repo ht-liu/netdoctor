@@ -84,6 +84,20 @@ public final class RepairService: RepairExecuting, @unchecked Sendable {
 
     public func rollback(run: RepairRun) async -> RepairRun {
         var rolledBack = run
+        guard run.steps.contains(where: \.succeeded) else {
+            rolledBack.rollbackSteps.append(
+                RepairStepResult(
+                    actionID: "rollback",
+                    title: "回滚本次修复",
+                    exitCode: 0,
+                    output: "本次运行没有成功的修复步骤，无需回滚。",
+                    succeeded: true
+                )
+            )
+            rolledBack.finishedAt = Date()
+            rolledBack.state = run.state
+            return rolledBack
+        }
         if run.steps.contains(where: { $0.succeeded }) {
             let currentSnapshot = await SystemNetworkCollector(runner: runner).captureSnapshot(includeHosts: true)
             let preRollbackPlan = RepairPlan(
@@ -188,8 +202,9 @@ public final class RepairService: RepairExecuting, @unchecked Sendable {
             let third = await runner.run(killall, arguments: ["-HUP", "mDNSResponder"], timeout: 8)
             output = merge([first, second, third])
         case "dhcp-renew":
-            guard let device = snapshot.activeDevice else {
-                return skipped(action, reason: "没有活动接口")
+            guard let device = snapshot.primaryInterface?.device,
+                  !NetworkInterfaceInfo.isTunnelDevice(device) else {
+                return skipped(action, reason: "没有可续租的物理网络接口（VPN 隧道不支持 DHCP 续租）")
             }
             output = await runner.run(ipconfig, arguments: ["renew", device], timeout: 20)
         case "hosts-comment-suspicious":
@@ -198,10 +213,12 @@ public final class RepairService: RepairExecuting, @unchecked Sendable {
             }
             output = await updateHosts(original: original)
         case "wifi-cycle":
-            guard let device = snapshot.activeDevice else {
+            guard let primary = snapshot.primaryInterface,
+                  primary.kind == "wifi",
+                  !NetworkInterfaceInfo.isTunnelDevice(primary.device) else {
                 return skipped(action, reason: "没有 Wi-Fi 设备")
             }
-            output = await runner.run(networksetup, arguments: ["-setairportpower", device, "on"], timeout: 12)
+            output = await runner.run(networksetup, arguments: ["-setairportpower", primary.device, "on"], timeout: 12)
         default:
             return skipped(action, reason: "尚未实现该动作")
         }

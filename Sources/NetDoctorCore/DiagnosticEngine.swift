@@ -201,7 +201,11 @@ public final class DiagnosticEngine: @unchecked Sendable {
                 )
             }
         }
-        if codes.contains("dhcp-no-lease"), let service {
+        if codes.contains("dhcp-no-lease"),
+           let service,
+           let device = snapshot.primaryInterface?.device,
+           !NetworkInterfaceInfo.isTunnelDevice(device),
+           snapshot.primaryInterface?.configMethod == "DHCP" {
             actions.append(
                 RepairAction(
                     id: "dhcp-renew",
@@ -209,7 +213,7 @@ public final class DiagnosticEngine: @unchecked Sendable {
                     reason: "当前服务配置为 DHCP，但没有有效租约。",
                     risk: .low,
                     service: service,
-                    commandPreview: ["ipconfig renew \(snapshot.activeDevice ?? "<interface>")"],
+                    commandPreview: ["ipconfig renew \(device)"],
                     isSelectedByDefault: true,
                     diagnosticCodes: ["dhcp-no-lease"]
                 )
@@ -228,7 +232,10 @@ public final class DiagnosticEngine: @unchecked Sendable {
                 )
             )
         }
-        if snapshot.wifiPowerOn == false, let service {
+        if snapshot.wifiPowerOn == false,
+           let service,
+           let primary = snapshot.primaryInterface,
+           primary.kind == "wifi" {
             actions.append(
                 RepairAction(
                     id: "wifi-cycle",
@@ -236,7 +243,7 @@ public final class DiagnosticEngine: @unchecked Sendable {
                     reason: "Wi-Fi 电源关闭。此动作会短暂中断网络，需单独确认。",
                     risk: .high,
                     service: service,
-                    commandPreview: ["networksetup -setairportpower \(snapshot.activeDevice ?? "<device>") on"],
+                    commandPreview: ["networksetup -setairportpower \(primary.device) on"],
                     requiresAdministrator: false,
                     diagnosticCodes: ["wifi-disabled"]
                 )
@@ -325,7 +332,7 @@ public final class DiagnosticEngine: @unchecked Sendable {
         var results: [CheckResult] = [
             snapshotComparison(title: "DNS 配置", before: snapshotBefore.dns.servers.joined(separator: ","), after: after.dns.servers.joined(separator: ","), code: "verify-dns"),
             snapshotComparison(title: "系统代理", before: proxySummary(snapshotBefore), after: proxySummary(after), code: "verify-proxy"),
-            snapshotComparison(title: "IP 配置", before: snapshotBefore.interfaces.first(where: { $0.device == snapshotBefore.activeDevice })?.ipv4 ?? "-", after: after.interfaces.first(where: { $0.device == after.activeDevice })?.ipv4 ?? "-", code: "verify-ip")
+            snapshotComparison(title: "IP 配置", before: snapshotBefore.primaryInterface?.ipv4 ?? "-", after: after.primaryInterface?.ipv4 ?? "-", code: "verify-ip")
         ]
         results.append(await collector.checkDNSResolution(domain: "apple.com", server: nil))
         results.append(await collector.checkHTTP(url: "https://www.apple.com", proxy: nil))
@@ -338,14 +345,14 @@ public final class DiagnosticEngine: @unchecked Sendable {
     }
 
     private func linkCheck(_ snapshot: NetworkSnapshot) -> CheckResult {
-        guard let device = snapshot.activeDevice else {
-            return CheckResult(id: "link", title: "活动链路", status: .error, code: "no-active-interface", summary: "没有默认路由接口")
+        guard let info = snapshot.primaryInterface else {
+            return CheckResult(id: "link", title: "活动链路", status: .error, code: "no-active-interface", summary: "没有活动网络接口")
         }
-        let info = snapshot.interfaces.first(where: { $0.device == device })
-        if snapshot.wifiPowerOn == false {
+        let device = info.device
+        if snapshot.wifiPowerOn == false, info.kind == "wifi" {
             return CheckResult(id: "link", title: "活动链路", status: .error, code: "wifi-disabled", summary: "Wi-Fi 已关闭")
         }
-        guard let ip = info?.ipv4, !ip.isEmpty else {
+        guard let ip = info.ipv4, !ip.isEmpty else {
             return CheckResult(id: "link", title: "活动链路", status: .error, code: "no-ipv4-address", summary: "\(device) 没有 IPv4 地址")
         }
         if ip.hasPrefix("169.254.") {
@@ -363,8 +370,7 @@ public final class DiagnosticEngine: @unchecked Sendable {
     }
 
     private func ipCheck(_ snapshot: NetworkSnapshot) -> CheckResult {
-        guard let device = snapshot.activeDevice,
-              let info = snapshot.interfaces.first(where: { $0.device == device }),
+        guard let info = snapshot.primaryInterface,
               let ip = info.ipv4, !ip.isEmpty else {
             return CheckResult(id: "ip", title: "本机地址", status: .error, code: "no-ipv4-address", summary: "未获取 IPv4 地址")
         }
@@ -374,17 +380,17 @@ public final class DiagnosticEngine: @unchecked Sendable {
             status: .ok,
             code: "ipv4-address-present",
             summary: "\(ip)/\(info.subnetMask ?? "-")",
-            details: ["接口：\(device)", "路由：\(snapshot.defaultRoute ?? "-")"]
+            details: ["接口：\(info.device)", "路由：\(snapshot.defaultRoute ?? "-")"]
         )
     }
 
     private func dhcpCheck(_ snapshot: NetworkSnapshot) -> CheckResult {
-        guard let device = snapshot.activeDevice else {
-            return CheckResult(id: "dhcp", title: "DHCP", status: .unknown, code: "dhcp-unknown", summary: "无活动接口")
+        guard let info = snapshot.primaryInterface,
+              !NetworkInterfaceInfo.isTunnelDevice(info.device) else {
+            return CheckResult(id: "dhcp", title: "DHCP", status: .unknown, code: "dhcp-no-physical-interface", summary: "没有可用于 DHCP 的物理网络接口")
         }
-        guard let info = snapshot.interfaces.first(where: { $0.device == device }),
-              let ip = info.ipv4, !ip.isEmpty else {
-            return CheckResult(id: "dhcp", title: "DHCP", status: .error, code: "dhcp-no-lease", summary: "未获取到 DHCP 地址")
+        guard let ip = info.ipv4, !ip.isEmpty else {
+            return CheckResult(id: "dhcp", title: "DHCP", status: .error, code: "dhcp-no-lease", summary: "\(info.device) 未获取到 DHCP 地址")
         }
         if info.configMethod == "Manual" {
             return CheckResult(
@@ -449,7 +455,8 @@ public final class DiagnosticEngine: @unchecked Sendable {
             return CheckResult(id: "vpn", title: "VPN", status: .ok, code: "vpn-disconnected", summary: "VPN 未连接")
         }
         let names = connected.map(\.name).joined(separator: ", ")
-        let tunnelRoute = snapshot.activeDevice?.hasPrefix("utun") == true
+        let tunnelRoute = snapshot.tunnelRoutes?.hasActiveTunnel == true
+            || snapshot.activeDevice.map(NetworkInterfaceInfo.isTunnelDevice) == true
         return CheckResult(
             id: "vpn",
             title: "VPN",

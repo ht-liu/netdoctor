@@ -3,8 +3,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="NetDoctor"
-BUNDLE_ID="local.netdoctor.app.fix16"
-VERSION="1.16.0"
+BUNDLE_ID="local.netdoctor.app.fix17"
+VERSION="1.17.0"
 SCRATCH="$ROOT/.build/netdoctor-package"
 APP_DIR="$ROOT/dist/$APP_NAME.app"
 CONTENTS="$APP_DIR/Contents"

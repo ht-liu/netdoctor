@@ -303,4 +303,111 @@ final class RepairServiceTests: XCTestCase {
         try store.clearLatestDNSRun()
         XCTAssertNil(try store.latestDNSRun())
     }
+
+    func testDHCPRenewUsesPhysicalInterfaceWhenVPNOwnsDefaultRoute() async throws {
+        let runner = RepairFixtureRunner()
+        let store = SnapshotStore(root: temporaryRoot)
+        let snapshot = NetworkSnapshot(
+            interfaces: [
+                NetworkInterfaceInfo(
+                    device: "en0",
+                    service: "Wi-Fi",
+                    kind: "wifi",
+                    configMethod: "DHCP",
+                    dhcpState: "INIT"
+                )
+            ],
+            activeDevice: "utun6",
+            activeService: "Wi-Fi",
+            tunnelRoutes: TunnelRouteInfo(interfaces: ["utun6"], hasDefaultRoute: true)
+        )
+        let plan = RepairPlan(
+            snapshot: snapshot,
+            actions: [
+                RepairAction(
+                    id: "dhcp-renew",
+                    title: "续租 DHCP",
+                    reason: "测试",
+                    risk: .low,
+                    service: "Wi-Fi"
+                )
+            ],
+            summary: "续租 DHCP"
+        )
+        let run = await RepairService(runner: runner, store: store)
+            .execute(plan: plan, selectedActionIDs: ["dhcp-renew"])
+        XCTAssertEqual(run.state, .completed)
+        XCTAssertTrue(runner.commands.contains(["/usr/sbin/ipconfig", "renew", "en0"]))
+        XCTAssertFalse(runner.commands.contains(where: { $0.contains("utun6") }))
+    }
+
+    func testDHCPRenewWithoutPhysicalInterfaceIsSkipped() async throws {
+        let runner = RepairFixtureRunner()
+        let store = SnapshotStore(root: temporaryRoot)
+        let snapshot = NetworkSnapshot(
+            activeDevice: "utun6",
+            activeService: "Wi-Fi",
+            tunnelRoutes: TunnelRouteInfo(interfaces: ["utun6"], hasDefaultRoute: true)
+        )
+        let plan = RepairPlan(
+            snapshot: snapshot,
+            actions: [
+                RepairAction(
+                    id: "dhcp-renew",
+                    title: "续租 DHCP",
+                    reason: "测试",
+                    risk: .low,
+                    service: "Wi-Fi"
+                )
+            ],
+            summary: "续租 DHCP"
+        )
+        let run = await RepairService(runner: runner, store: store)
+            .execute(plan: plan, selectedActionIDs: ["dhcp-renew"])
+        XCTAssertEqual(run.state, .failed)
+        XCTAssertTrue(runner.commands.isEmpty)
+        XCTAssertTrue(run.steps.first?.skippedReason?.contains("物理网络接口") == true)
+    }
+
+    func testRollbackOfFailedRunDoesNotClaimRolledBack() async throws {
+        let runner = RepairFixtureRunner()
+        runner.outputs["/usr/sbin/ipconfig renew en0"] = CommandOutput(
+            stdout: "",
+            stderr: "renew failed",
+            exitCode: 1
+        )
+        let store = SnapshotStore(root: temporaryRoot)
+        let snapshot = NetworkSnapshot(
+            interfaces: [
+                NetworkInterfaceInfo(
+                    device: "en0",
+                    service: "Wi-Fi",
+                    kind: "wifi",
+                    configMethod: "DHCP",
+                    dhcpState: "INIT"
+                )
+            ],
+            activeDevice: "en0",
+            activeService: "Wi-Fi"
+        )
+        let plan = RepairPlan(
+            snapshot: snapshot,
+            actions: [
+                RepairAction(
+                    id: "dhcp-renew",
+                    title: "续租 DHCP",
+                    reason: "测试",
+                    risk: .low,
+                    service: "Wi-Fi"
+                )
+            ],
+            summary: "续租 DHCP"
+        )
+        let service = RepairService(runner: runner, store: store)
+        let run = await service.execute(plan: plan, selectedActionIDs: ["dhcp-renew"])
+        XCTAssertEqual(run.state, .failed)
+        let rolled = await service.rollback(run: run)
+        XCTAssertEqual(rolled.state, .failed)
+        XCTAssertTrue(rolled.rollbackSteps.first?.output.contains("无需回滚") == true)
+    }
 }

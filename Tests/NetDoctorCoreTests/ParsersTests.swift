@@ -156,6 +156,9 @@ final class ParsersTests: XCTestCase {
         XCTAssertFalse(WiFiSSIDReader.isValidSSIDForTesting("https://example.com"))
         XCTAssertFalse(WiFiSSIDReader.isValidSSIDForTesting("Wi-Fi"))
         XCTAssertFalse(WiFiSSIDReader.isValidSSIDForTesting("Current Network Information"))
+        XCTAssertFalse(WiFiSSIDReader.isValidSSIDForTesting("en0"))
+        XCTAssertFalse(WiFiSSIDReader.isValidSSIDForTesting("awdl0"))
+        XCTAssertFalse(WiFiSSIDReader.isValidSSIDForTesting("<redacted>"))
     }
 
     func testSHA256IsStable() {
@@ -163,5 +166,22 @@ final class ParsersTests: XCTestCase {
             NetworkParsing.sha256("hello"),
             "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
         )
+    }
+
+    func testIPv4DefaultRouteInterfacesSkipsTunnelAndIPv6() {
+        let output = """
+        Routing tables
+
+        Internet:
+        Destination        Gateway            Flags               Netif Expire
+        default            link#21            UCSg                utun6
+        default            192.168.1.1        UGScIg                en0
+        10.0.0.0/8         100.100.100.100    UGSc                  utun2
+
+        Internet6:
+        Destination                             Gateway                         Flags               Netif Expire
+        default                                 fe80::%utun0                    UGcIg               utun0
+        """
+        XCTAssertEqual(NetworkParsing.ipv4DefaultRouteInterfaces(output), ["en0"])
     }
 }

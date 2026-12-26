@@ -110,6 +110,14 @@ public struct NetworkInterfaceInfo: Codable, Hashable, Sendable {
     }
 }
 
+public extension NetworkInterfaceInfo {
+    /// VPN、隧道类虚拟接口不支持 DHCP 续租，也不应作为用户网络概览里的活动网卡。
+    static func isTunnelDevice(_ device: String) -> Bool {
+        let prefixes = ["utun", "ipsec", "ppp", "tun", "tap", "feth", "gif", "stf"]
+        return prefixes.contains { device.hasPrefix($0) }
+    }
+}
+
 public struct DNSConfiguration: Codable, Hashable, Sendable {
     public var service: String?
     public var servers: [String]
@@ -375,6 +383,29 @@ public struct NetworkSnapshot: Codable, Sendable {
         self.wifiSSIDSource = wifiSSIDSource
         self.hostsSHA256 = hostsSHA256
         self.hostsContent = hostsContent
+    }
+}
+
+public extension NetworkSnapshot {
+    /// 用户实际使用的物理网络接口。VPN 开启时默认路由接口可能是 utun，
+    /// 此时回退到 activeService 对应的物理接口，避免对隧道做链路、IP 和 DHCP 判断。
+    var primaryInterface: NetworkInterfaceInfo? {
+        if let activeDevice,
+           !NetworkInterfaceInfo.isTunnelDevice(activeDevice),
+           let direct = interfaces.first(where: { $0.device == activeDevice }) {
+            return direct
+        }
+        if let activeService,
+           let byService = interfaces.first(where: {
+               $0.service == activeService && !NetworkInterfaceInfo.isTunnelDevice($0.device)
+           }) {
+            return byService
+        }
+        return interfaces.first(where: {
+            $0.ipv4 != nil && !NetworkInterfaceInfo.isTunnelDevice($0.device)
+        }) ?? interfaces.first(where: {
+            !NetworkInterfaceInfo.isTunnelDevice($0.device)
+        }) ?? interfaces.first
     }
 }
 

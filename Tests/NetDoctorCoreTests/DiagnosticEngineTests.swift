@@ -141,4 +141,110 @@ final class DiagnosticEngineTests: XCTestCase {
         XCTAssertEqual(Set(activities.map(\.id)).count, activities.count)
         XCTAssertTrue(activities.contains { $0.stage == .completed && $0.durationMilliseconds != nil })
     }
+
+    func testVPNTunnelDefaultRouteStillDiagnosesPhysicalInterface() async {
+        let snapshot = NetworkSnapshot(
+            interfaces: [
+                NetworkInterfaceInfo(
+                    device: "en0",
+                    service: "Wi-Fi",
+                    kind: "wifi",
+                    configMethod: "DHCP",
+                    dhcpState: "BOUND",
+                    ipv4: "192.168.1.27",
+                    subnetMask: "255.255.255.0",
+                    router: "192.168.1.1"
+                )
+            ],
+            activeDevice: "utun6",
+            activeService: "Wi-Fi",
+            defaultRoute: "192.168.1.1",
+            vpnServices: [VPNServiceInfo(name: "Shadowrocket", identifier: "com.liguangming.Shadowrocket", connected: true)],
+            tunnelRoutes: TunnelRouteInfo(interfaces: ["utun6"], hasDefaultRoute: true),
+            wifiPowerOn: true
+        )
+        let report = await DiagnosticEngine(collector: FixtureCollector(snapshot: snapshot)).diagnose()
+        XCTAssertEqual(report.results.first(where: { $0.id == "link" })?.code, "link-ok")
+        XCTAssertEqual(report.results.first(where: { $0.id == "ip" })?.code, "ipv4-address-present")
+        XCTAssertEqual(report.results.first(where: { $0.id == "dhcp" })?.code, "dhcp-bound")
+        XCTAssertEqual(report.results.first(where: { $0.id == "vpn" })?.code, "vpn-active-tunnel")
+        XCTAssertFalse(report.repairPlan?.actions.contains(where: { $0.id == "dhcp-renew" }) ?? false)
+    }
+
+    func testPhysicalDHCPNoLeasePlansRenewOnPhysicalDeviceNotTunnel() async {
+        let snapshot = NetworkSnapshot(
+            interfaces: [
+                NetworkInterfaceInfo(
+                    device: "en0",
+                    service: "Wi-Fi",
+                    kind: "wifi",
+                    configMethod: "DHCP",
+                    dhcpState: "INIT",
+                    ipv4: nil,
+                    router: "192.168.1.1"
+                )
+            ],
+            activeDevice: "utun6",
+            activeService: "Wi-Fi",
+            vpnServices: [VPNServiceInfo(name: "Shadowrocket", connected: true)],
+            tunnelRoutes: TunnelRouteInfo(interfaces: ["utun6"], hasDefaultRoute: true),
+            wifiPowerOn: true
+        )
+        let report = await DiagnosticEngine(collector: FixtureCollector(snapshot: snapshot)).diagnose()
+        XCTAssertEqual(report.results.first(where: { $0.id == "dhcp" })?.code, "dhcp-no-lease")
+        let action = report.repairPlan?.actions.first(where: { $0.id == "dhcp-renew" })
+        XCTAssertEqual(action?.commandPreview, ["ipconfig renew en0"])
+        XCTAssertFalse(action?.commandPreview.contains(where: { $0.contains("utun") }) ?? true)
+    }
+
+    func testCollectorSelectsPhysicalDefaultRouteWhenVPNOwnsRouteGetDefault() {
+        let routes = """
+        Internet:
+        Destination        Gateway            Flags               Netif Expire
+        default            link#21            UCSg                utun6
+        default            192.168.1.1        UGScIg                en0
+        """
+        let interfaces = [
+            NetworkInterfaceInfo(device: "en7", service: "AX88179A", kind: "wired"),
+            NetworkInterfaceInfo(
+                device: "en0",
+                service: "Wi-Fi",
+                kind: "wifi",
+                configMethod: "DHCP",
+                dhcpState: "BOUND",
+                ipv4: "192.168.1.27",
+                router: "192.168.1.1"
+            )
+        ]
+        let selected = SystemNetworkCollector.selectActiveInterface(
+            routeInterface: "utun6",
+            netstatIPv4Routes: routes,
+            interfaces: interfaces
+        )
+        XCTAssertEqual(selected?.device, "en0")
+        XCTAssertEqual(selected?.service, "Wi-Fi")
+    }
+
+    func testEthernetActiveWithWiFiPoweredOffIsNotReportedAsWiFiDisabled() async {
+        let snapshot = NetworkSnapshot(
+            interfaces: [
+                NetworkInterfaceInfo(
+                    device: "en7",
+                    service: "AX88179A",
+                    kind: "wired",
+                    configMethod: "DHCP",
+                    dhcpState: "BOUND",
+                    ipv4: "10.88.123.62",
+                    subnetMask: "255.255.255.0",
+                    router: "10.88.123.254"
+                )
+            ],
+            activeDevice: "en7",
+            activeService: "AX88179A",
+            defaultRoute: "10.88.123.254",
+            wifiPowerOn: false
+        )
+        let report = await DiagnosticEngine(collector: FixtureCollector(snapshot: snapshot)).diagnose()
+        XCTAssertEqual(report.results.first(where: { $0.id == "link" })?.code, "link-ok")
+    }
 }

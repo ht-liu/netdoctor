@@ -128,6 +128,33 @@ final class DiagnosticHistoryTests: XCTestCase {
         XCTAssertEqual(HistoryRetentionPolicy.unlimited.keptEntries(entries, now: now).count, 120)
     }
 
+    func testDefaultRetentionIsLast30() {
+        XCTAssertEqual(DiagnosticHistorySettings().retention, .last30)
+    }
+
+    func testSaveAutomaticallyPrunesBeyondRetentionLimit() throws {
+        let store = DiagnosticHistoryStore(root: root)
+        let now = Date()
+        var saved: [DiagnosticHistoryEntry] = []
+        for index in 0..<35 {
+            let report = makeReport(
+                service: "Wi-Fi",
+                dns: ["1.1.1.1"],
+                finishedAt: now.addingTimeInterval(Double(index))
+            )
+            saved.append(try store.save(report, retention: .last30, useTrash: false))
+        }
+        let entries = try store.entries()
+        XCTAssertEqual(entries.count, 30)
+        XCTAssertEqual(entries.first?.id, saved.last?.id)
+        for entry in saved.prefix(5) {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(entry.reportFile).path))
+        }
+        for entry in saved.suffix(30) {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(entry.reportFile).path))
+        }
+    }
+
     func testCleanupPreviewAndApplyRetention() throws {
         let store = DiagnosticHistoryStore(root: root)
         let now = Date()

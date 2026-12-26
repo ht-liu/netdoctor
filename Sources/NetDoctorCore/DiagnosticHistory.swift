@@ -332,7 +332,7 @@ public enum HistoryRetentionPolicy: String, Codable, CaseIterable, Identifiable,
         case .last30: "最近 30 条"
         case .last100: "最近 100 条"
         case .last365Days: "最近 365 天"
-        case .unlimited: "不自动限制"
+        case .unlimited: "不自动清理（手动管理）"
         }
     }
 
@@ -355,7 +355,7 @@ public enum HistoryRetentionPolicy: String, Codable, CaseIterable, Identifiable,
 public struct DiagnosticHistorySettings: Codable, Equatable, Sendable {
     public var retention: HistoryRetentionPolicy
 
-    public init(retention: HistoryRetentionPolicy = .last100) {
+    public init(retention: HistoryRetentionPolicy = .last30) {
         self.retention = retention
     }
 }
@@ -451,7 +451,11 @@ public final class DiagnosticHistoryStore: @unchecked Sendable {
             .appendingPathComponent("History", isDirectory: true)
     }
 
-    public func save(_ report: DiagnosticReport) throws -> DiagnosticHistoryEntry {
+    public func save(
+        _ report: DiagnosticReport,
+        retention: HistoryRetentionPolicy? = nil,
+        useTrash: Bool = true
+    ) throws -> DiagnosticHistoryEntry {
         try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
         let filename = "report-\(report.id.uuidString).json"
         let reportURL = root.appendingPathComponent(filename)
@@ -472,6 +476,10 @@ public final class DiagnosticHistoryStore: @unchecked Sendable {
             reportFile: filename
         )
         try saveIndex(adding: entry)
+        if let retention {
+            // 保存后立即按保留策略裁剪，避免历史在用户不手动点“清理”时无限增长。
+            _ = try? applyRetention(retention: retention, now: report.finishedAt, useTrash: useTrash)
+        }
         return entry
     }
 

@@ -281,7 +281,7 @@ final class AppModel: ObservableObject {
     @Published var historyTrendRange = HistoryTrendRange.day
     @Published var historyChanges: [HistoryChangeSummary] = []
     @Published var historyExportMessage: String?
-    @Published var historyRetention = HistoryRetentionPolicy.last100
+    @Published var historyRetention = HistoryRetentionPolicy.last30
     @Published var historyCleanupPreview: HistoryCleanupPreview?
     @Published var historyCleanupMessage: String?
     @Published var selectedHistoryID: UUID?
@@ -550,10 +550,8 @@ final class AppModel: ObservableObject {
             monitorHealth = outcome.health
             monitorLastCheckedAt = report.finishedAt
             saveMonitorSettings()
-            if let entry = try? historyStore.save(report) {
-                historyEntries.insert(entry, at: 0)
-                rebuildHistoryInsights()
-                refreshHistoryCleanupPreview()
+            if (try? historyStore.save(report, retention: historyRetention)) != nil {
+                reloadHistory()
             }
             notifyIfNeeded(outcome)
             diagnosticProgressText = nil
@@ -842,10 +840,8 @@ final class AppModel: ObservableObject {
                     liveResults = report.results
                     diagnosticProgressText = nil
                     selectedActionIDs = Set(report.repairPlan?.actions.filter(\.isSelectedByDefault).map(\.id) ?? [])
-                    if let entry = try? historyStore.save(report) {
-                        historyEntries.insert(entry, at: 0)
-                        rebuildHistoryInsights()
-                        refreshHistoryCleanupPreview()
+                    if (try? historyStore.save(report, retention: historyRetention)) != nil {
+                        reloadHistory()
                     }
                     if let plan = report.repairPlan {
                         appendLog("发现 \(plan.actions.count) 个可修复项，请检查风险和命令预览。", kind: .status(.warning))
@@ -1985,6 +1981,9 @@ struct HistoryView: View {
                 }
             }
             .pickerStyle(.menu)
+            Text("保存新历史时会自动按当前策略清理旧报告；也可手动清理。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
             if let preview = model.historyCleanupPreview {
                 Text("可清理 \(preview.entryCount) 条，共 \(preview.fileCount) 个文件")
                     .font(.caption)
